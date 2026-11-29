@@ -12,6 +12,8 @@ it has not been tested on Linux yet.
 
 ![MAGI screenshot](media/magi.png)
 
+![MAGI virus](media/virus.png)
+
 ## Video
 
 [media/magi.mp4](media/magi.mp4)

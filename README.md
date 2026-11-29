@@ -1,8 +1,9 @@
-# magi
+# MAGI
 
 The MAGI screen from Evangelion as a three-way random picker. Tap the center
-and it spins through BALTHASAR, CASPER and MELCHIOR (or your own words), locks
-on one and prints its name to stdout. A virus can corrupt the pick.
+and the cores flicker while the selector beeps, then lock on BALTHASAR, CASPER
+or MELCHIOR (or your own words). The chosen name is printed to stdout. A virus
+can corrupt the pick.
 
 Plain C with SDL2 and SDL2_ttf. Built for OpenBSD. The code is portable, but
 it has not been tested on Linux yet.
@@ -14,8 +15,6 @@ it has not been tested on Linux yet.
 ## Video
 
 [media/magi.mp4](media/magi.mp4)
-
-The media/ directory holds magi.png and magi.mp4.
 
 ## Build
 
@@ -46,10 +45,12 @@ other files, set MAGI_FONT (Latin text and names) and MAGI_KANJI (titles).
 
 ## Run
 
-    ./magi [-w] [-k] [word1 [word2 [word3]]]
+    ./magi [-w] [-k] [-s speed] [word1 [word2 [word3]]]
 
     -w   windowed, default is fullscreen
     -k   hide the cursor
+    -s   pick speed, 1 is the timing of the original video (about 2.9 s),
+         default 1.5 (about 1.9 s). Flicker and beeps scale together.
 
 Words replace the panel names: 1 is MELCHIOR (bottom right), 2 is BALTHASAR
 (top), 3 is CASPER (bottom left). Words with kanji or kana use the CJK font,

@@ -2,14 +2,16 @@
  * magi.c: MAGI from Evangelion, a three-way random picker (SDL2, SDL2_ttf).
  * Licensed under the MIT license, see LICENSE.
  *
- * Usage: magi [-w] [-k] [word1 [word2 [word3]]]
+ * Usage: magi [-w] [-k] [-s speed] [word1 [word2 [word3]]]
  *   -w  windowed (default is fullscreen)
  *   -k  hide the cursor
+ *   -s  pick speed, 1 is the original video timing (default 1.5)
  *   Words replace the panel names: 1 = MELCHIOR (bottom right),
  *   2 = BALTHASAR (top), 3 = CASPER (bottom left).
  *
- * Tap MAGI to pick. The chosen panel turns cyan and its name is printed
- * to stdout. A virus can corrupt a pick (35 % chance) or strike on its own
+ * Tap MAGI to pick. The three cores flicker like in the original while the
+ * selector beeps, then lock. The chosen panel turns red and its name is
+ * printed to stdout. A virus can corrupt a pick (35 % chance) or strike on its own
  * every 25 to 75 s while idle. It covers all three panels, leaves two
  * squares free, then frees itself.
  * Keys: i forces the virus, ESC quits. MAGI_DEBUG=1 prints click
@@ -67,7 +69,7 @@ static const SDL_Color ORANGE = { 255, 138, 26, 255 }, FRAME = { 200, 75, 22, 25
 static const SDL_Color TICK = { 240, 100, 20, 255 }, BAND = { 0, 170, 90, 255 };
 static const SDL_Color BOXTXT = { 120, 230, 120, 255 }, OKC = { 0, 200, 90, 255 };
 static const SDL_Color BLACK = { 0, 0, 0, 255 }, BLUE = { 78, 170, 240, 255 };
-static const SDL_Color CYAN = { 30, 205, 240, 255 }, RED = { 232, 36, 28, 255 };
+static const SDL_Color RED = { 232, 36, 28, 255 };
 
 static const char *latin_paths[] = {
 	"/usr/local/share/fonts/noto/NotoSans-Regular.otf",
@@ -92,6 +94,7 @@ static const char *serif_paths[] = {
 static struct { double ph, st; float amp, h2; int noise, pos, len; } vo;
 static struct { int on, pos, n; double ph; } pu;
 static SDL_AudioDeviceID adev;
+static float speed = 1.5f;		/* pick speed, 1 = video timing */
 
 static void
 audio_cb(void *ud, Uint8 *stream, int bytes)
@@ -99,7 +102,7 @@ audio_cb(void *ud, Uint8 *stream, int bytes)
 	static Uint32 rng = 1;
 	float *out = (float *)stream, s, p, e, t;
 	int i, n = bytes / (int)sizeof(float), left;
-	const int on = RATE * 21 / 100;		/* 0.21 s pulse */
+	const int on = (int)(RATE * 0.21f / speed);	/* 0.21 s pulse at speed 1 */
 
 	(void)ud;
 	for (i = 0; i < n; i++) {
@@ -123,7 +126,8 @@ audio_cb(void *ud, Uint8 *stream, int bytes)
 		}
 		if (pu.on) {
 			/* gaps start at 80 ms and grow 15 ms per pulse */
-			int gap = RATE * (80 + 15 * (pu.n > 12 ? 12 : pu.n)) / 1000;
+			int gap = (int)(RATE * (80 + 15 * (pu.n > 12 ? 12 : pu.n)) /
+			    1000.0f / speed);
 
 			if (pu.pos < on) {
 				left = on - pu.pos;
@@ -197,7 +201,7 @@ pulses(int on)
 
 /* Drawing. Native resolution. S: scale, OX/OY: margin, T1/T2: line widths. */
 static float S = 1.0f;
-static int OX, OY, T1 = 1, T2 = 2;
+static int OX, OY, T1 = 1, T2 = 2, TB = 7;
 
 static int px(float x) { return OX + (int)(x * S + 0.5f); }
 static int py(float y) { return OY + (int)(y * S + 0.5f); }
@@ -538,6 +542,37 @@ tile(void)
 		cum[i + 1] = cum[i] + blk[i].w * blk[i].h;
 }
 
+/* Pick. The cores flicker at random, then lock on the chosen one. */
+static int sel, win_i, taint;		/* 0 idle, 1 spinning, 2 done, 3 waiting for the virus */
+static Uint32 sel_t0, lock_ms, vat;	/* start time, lock time, virus time (0 = none) */
+static int lit[NP];
+static Uint32 flip[NP];
+
+/* Time until a core flips: lit 70 to 260 ms, dark 50 to 230 ms (measured). */
+static Uint32
+flip_in(int on)
+{
+	return (Uint32)(((on ? 70 : 50) + RND(on ? 190 : 180)) / speed);
+}
+
+static void
+pick_start(Uint32 now, int allow_virus)
+{
+	int i;
+
+	sel = 1;
+	sel_t0 = now;
+	win_i = RND(NP);
+	taint = 0;
+	vat = allow_virus && RND(100) < VIRUS_PCT ?
+	    lock_ms * (25 + RND(45)) / 100 : 0;
+	for (i = 0; i < NP; i++) {
+		lit[i] = RND(2);
+		flip[i] = now + flip_in(lit[i]);
+	}
+	pulses(1);
+}
+
 /* Program */
 int
 main(int argc, char *argv[])
@@ -557,19 +592,28 @@ main(int argc, char *argv[])
 	Label l_info[3][5], l_name[NP];
 	int windowed = 0, kiosk = 0, nc = 0, running = 1, force = 0, debug;
 	int ow = W, oh = H, ww = W, wh = H, a, i, j;
-	/* pick: 0 idle, 1 spinning, 2 done, 3 waiting for the virus */
-	int sel = 0, sk = 0, sn = 0, s0 = 0, win_i = 0, vstep = -1, taint = 0;
 	int inf = 0;		/* virus: 0 none, 1 spreading, 2 holding, 3 clearing */
-	Uint32 snext = 0, inf_t0 = 0, inf_next, tk = 0;
+	Uint32 inf_t0 = 0, inf_next, tk = 0;
 
 	for (a = 1; a < argc; a++)
 		if (!strcmp(argv[a], "-w"))
 			windowed = 1;
 		else if (!strcmp(argv[a], "-k"))
 			kiosk = 1;
+		else if (!strcmp(argv[a], "-s") && a + 1 < argc) {
+			speed = (float)atof(argv[++a]);
+			if (speed < 0.25f)
+				speed = 0.25f;
+			if (speed > 8.0f)
+				speed = 8.0f;
+		}
 		else if (argv[a][0] != '-' && nc < 3)
 			names[arg_panel[nc++]] = argv[a];
 	debug = getenv("MAGI_DEBUG") != NULL;
+	/* video: 8 pulses (0.21 s on, gap 80 ms + 15 ms per pulse), cut at 0.12 s */
+	for (i = 0, lock_ms = 120; i < 8; i++)
+		lock_ms += 290 + 15 * (Uint32)i;
+	lock_ms = (Uint32)(lock_ms / speed);
 #ifndef HAVE_ARC4
 	srand((unsigned)time(NULL));
 #endif
@@ -610,6 +654,9 @@ main(int argc, char *argv[])
 	OY = (int)((oh - H * S) / 2.0f);
 	T1 = S < 1.5f ? 1 : (int)(S + 0.5f);
 	T2 = 2 * T1;
+	TB = (int)(7 * S + 0.5f);
+	if (TB < 3)
+		TB = 3;
 	grid_init();
 
 	fk = open_font("MAGI_KANJI", serif_paths, 56);
@@ -635,7 +682,7 @@ main(int argc, char *argv[])
 		SDL_Event e;
 		Uint32 now = SDL_GetTicks(), el = now - inf_t0;
 		const Label *rhead = &l_res, *box = NULL;
-		int hl = -1, set = 0;
+		int hl = -1, set = 0, show[NP];
 
 		while (SDL_PollEvent(&e)) {
 			if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN &&
@@ -656,25 +703,27 @@ main(int argc, char *argv[])
 					    e.button.x, e.button.y, lx, ly, S);
 				if ((lx - 400) * (lx - 400) + (ly - 300) * (ly - 300) <= 48 * 48 &&
 				    !inf && sel != 1 && sel != 3) {
-					sel = 1;	/* new pick */
-					sn = 11 + RND(4);
-					win_i = RND(NP);
-					s0 = ((win_i - (sn - 1)) % NP + NP) % NP;
-					sk = 0;
-					taint = 0;
-					vstep = RND(100) < VIRUS_PCT ?
-					    3 + RND(sn - 5) : -1;
-					snext = now + 80;
-					pulses(1);
+					pick_start(now, 1);
 				}
 			}
 		}
 
-		/* selector: each step lasts longer than the previous one */
-		while (sel == 1 && now >= snext) {
-			if (++sk >= sn) {
-				sk = sn - 1;
-				pulses(0);		/* locks */
+		/* flicker the cores until the pulses end, then lock */
+		if (sel == 1) {
+			for (i = 0; i < NP; i++)
+				while (now >= flip[i]) {
+					lit[i] = !lit[i];
+					flip[i] += flip_in(lit[i]);
+				}
+			if (vat && !inf && now - sel_t0 >= vat) {
+				taint = 1;
+				vat = 0;
+				inf = 1;
+				inf_t0 = now;
+				tile();
+			}
+			if (now - sel_t0 >= lock_ms) {
+				pulses(0);	/* locks */
 				if (taint)
 					sel = 3;
 				else {
@@ -683,17 +732,7 @@ main(int argc, char *argv[])
 					puts(names[win_i]);
 					fflush(stdout);
 				}
-				break;
 			}
-			if (sk == vstep) {
-				taint = 1;
-				if (!inf) {
-					inf = 1;
-					inf_t0 = now;
-					tile();
-				}
-			}
-			snext += 80 + 26 * (Uint32)sk;
 		}
 		if (!inf && sel == 0 && (force || now >= inf_next)) {
 			force = 0;
@@ -729,22 +768,13 @@ main(int argc, char *argv[])
 				voice(1000.0, 70, 0.30f, 0, 0);
 			}
 		}
-		if (sel == 3 && !inf) {		/* pick voided: run it again */
-			sel = 1;
-			sn = 11 + RND(4);
-			win_i = RND(NP);
-			s0 = ((win_i - (sn - 1)) % NP + NP) % NP;
-			sk = 0;
-			taint = 0;
-			vstep = -1;
-			snext = now + 80;
-			pulses(1);
-		}
+		if (sel == 3 && !inf)		/* pick voided: run it again */
+			pick_start(now, 0);
 
 		/* what to show */
-		if (sel == 1)
-			hl = (s0 + sk) % NP;
-		else if (sel == 2)
+		for (i = 0; i < NP; i++)
+			show[i] = sel == 1 ? lit[i] : 1;
+		if (sel == 2)
 			hl = win_i;
 		if (inf >= 2) {
 			set = 2;
@@ -770,8 +800,14 @@ main(int argc, char *argv[])
 		for (i = 1; i < 5; i++)
 			put_label(ren, &l_info[set][i], 36, 146 + 18 * (i - 1), 0);
 
+		/* bars bridging the three gaps between the cores */
+		line(ren, 325, 255, 305, 275, TB, TICK);
+		line(ren, 475, 255, 495, 275, TB, TICK);
+		line(ren, 360, 340, 440, 340, TB, TICK);
 		for (i = 0; i < NP; i++)
-			fill_poly(ren, poly[i], npts[i], i == hl ? CYAN : BLUE);
+			if (show[i])
+				fill_poly(ren, poly[i], npts[i],
+				    i == hl ? RED : BLUE);
 		setcol(ren, RED);
 		for (i = lo; i < hi; i++)
 			fillrect(ren, px((float)(blk[i].x * CELL)),
@@ -779,13 +815,11 @@ main(int argc, char *argv[])
 			    px((float)((blk[i].x + blk[i].w) * CELL)),
 			    py((float)((blk[i].y + blk[i].h) * CELL)));
 		for (i = 0; i < NP; i++)
-			put_label(ren, &l_name[i], (float)name_x[i],
-			    (float)name_y[i], 1);
+			if (show[i])
+				put_label(ren, &l_name[i], (float)name_x[i],
+				    (float)name_y[i], 1);
 
-		line(ren, 336, 286, 358, 308, T2 + T1, TICK);
-		line(ren, 464, 286, 442, 308, T2 + T1, TICK);
 		put_label(ren, &l_magi, 400, 306, 1);
-		band(ren, 362, 438, 322, T2 + T1, TICK);
 		if (box != NULL)
 			status_box(ren, box);
 
